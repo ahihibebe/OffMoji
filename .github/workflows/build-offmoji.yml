@@ -80,17 +80,23 @@ jobs:
           cp "$ROOT/app/build/outputs/apk/release/app-release.apk" "$APK_FILE"
           ls -la "$APK_FILE" "$NOTES_FILE"
 
-      - name: Đăng lên Releases (hiện ở trang chủ repo)
+      - name: Đăng lên Releases (hiện ở trang chủ repo, giữ nguyên các bản cũ)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Không xoá bản nào. Nếu phiên bản này đã có release rồi (build lại mà chưa tăng số),
+          # tạo release mới có hậu tố -b<số lần chạy> để bản cũ vẫn còn nguyên.
           TAG="v${VERSION}"
-          # build lại cùng phiên bản thì thay bản cũ
-          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          TITLE="${APPNAME} v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            TAG="v${VERSION}-b${GITHUB_RUN_NUMBER}"
+            TITLE="${APPNAME} v${VERSION} (build ${GITHUB_RUN_NUMBER})"
+          fi
           gh release create "$TAG" "$APK_FILE" "$NOTES_FILE" \
-            --title "${APPNAME} v${VERSION}" \
+            --title "$TITLE" \
             --notes-file "$NOTES_FILE" \
             --latest
+          echo "Đã đăng: $TITLE"
 
       - uses: actions/upload-artifact@v4
         with:
