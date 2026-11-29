@@ -1,4 +1,4 @@
-name: Build OffMoji APK
+name: Build TKey APK
 
 on:
   workflow_dispatch:
@@ -15,19 +15,50 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Giải nén OffMoji.zip
+      - name: Giải nén OffMoji.zip và đọc phiên bản
         run: |
           rm -rf work && mkdir work
           unzip -q -o OffMoji.zip -d work
           SET=$(find work -name settings.gradle | head -1)
           if [ -z "$SET" ]; then echo "Không thấy settings.gradle trong OffMoji.zip"; exit 1; fi
           ROOT="$(cd "$(dirname "$SET")" && pwd)"
-          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
           VERSION=$(grep -oP 'versionName\s+"\K[^"]+' "$ROOT/app/build.gradle" | head -1)
           APPNAME=$(grep -oP '<string name="app_name">\K[^<]+' "$ROOT/app/src/main/res/values/strings.xml" | head -1)
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "APPNAME=$APPNAME" >> "$GITHUB_ENV"
+          APPLOW=$(echo "$APPNAME" | tr '[:upper:]' '[:lower:]')
+          {
+            echo "ROOT=$ROOT"
+            echo "VERSION=$VERSION"
+            echo "APPNAME=$APPNAME"
+            echo "APK_FILE=${APPLOW}+v${VERSION}.apk"
+            echo "NOTES_FILE=${APPLOW}+v${VERSION}.md"
+          } >> "$GITHUB_ENV"
           echo "Tên app: $APPNAME - phiên bản: $VERSION"
+
+      - name: Tạo file ghi chú thay đổi (.md) từ CHANGELOG.md
+        run: |
+          BODY=""
+          if [ -f "$ROOT/CHANGELOG.md" ]; then
+            BODY=$(awk -v v="$VERSION" '
+              /^## / {
+                hdr=$0; sub(/^## v?/, "", hdr); sub(/[ \t(].*$/, "", hdr)
+                if (found) exit
+                if (hdr == v) { found=1; next }
+              }
+              found { print }
+            ' "$ROOT/CHANGELOG.md")
+          fi
+          if [ -z "$(echo "$BODY" | tr -d '[:space:]')" ]; then
+            BODY="- Bản build tự động (chưa có ghi chú cho phiên bản này trong CHANGELOG.md)."
+          fi
+          {
+            echo "# ${APPNAME} v${VERSION}"
+            echo
+            echo "Ngày build: $(date +%d/%m/%Y)"
+            echo
+            echo "## Thay đổi"
+            echo "$BODY"
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
 
       - uses: actions/setup-java@v4
         with:
@@ -40,15 +71,14 @@ jobs:
 
       - name: Build APK release
         run: |
+          set -o pipefail
           cd "$ROOT"
-          gradle assembleRelease --no-daemon --stacktrace
+          gradle assembleRelease --no-daemon --console=plain 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
       - name: Đổi tên APK theo tên app + phiên bản
         run: |
-          OUT="${APPNAME}-v${VERSION}.apk"
-          cp "$ROOT/app/build/outputs/apk/release/app-release.apk" "$OUT"
-          echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
-          ls -la "$OUT"
+          cp "$ROOT/app/build/outputs/apk/release/app-release.apk" "$APK_FILE"
+          ls -la "$APK_FILE" "$NOTES_FILE"
 
       - name: Đăng lên Releases (hiện ở trang chủ repo)
         env:
@@ -57,12 +87,28 @@ jobs:
           TAG="v${VERSION}"
           # build lại cùng phiên bản thì thay bản cũ
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" "$APK_FILE" \
+          gh release create "$TAG" "$APK_FILE" "$NOTES_FILE" \
             --title "${APPNAME} v${VERSION}" \
-            --notes "Bản build tự động. Tải file **${APK_FILE}** bên dưới rồi cài lên điện thoại." \
+            --notes-file "$NOTES_FILE" \
             --latest
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APPNAME }}-v${{ env.VERSION }}
-          path: ${{ env.APK_FILE }}
+          path: |
+            ${{ env.APK_FILE }}
+            ${{ env.NOTES_FILE }}
+
+      # ---- chỉ chạy khi build hỏng: in ngắn gọn nguyên nhân lỗi ----
+      - name: Tóm tắt lỗi
+        if: failure()
+        run: |
+          echo "=============== NGUYÊN NHÂN LỖI ==============="
+          grep -n -E "What went wrong|error:|Execution failed|Could not |Caused by|Duplicate|not found|FAILURE" -A6 build.log | head -100 || true
+
+      - name: Lưu log build
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
